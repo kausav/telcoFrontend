@@ -1,6 +1,7 @@
 import axios, { AxiosError } from 'axios';
 import type { ApiErrorBody } from './types';
 import { setting } from '../lib/appConfig';
+import { endSession, getToken, hasStoredToken, secondsLeft } from '../lib/session';
 
 /**
  * Backend base URL, from VITE_API_HOST. The value "same-origin" (or "/") means the page and the API come from the same server, as in
@@ -22,16 +23,7 @@ export const LONG_TIMEOUT_MS = 5 * 60_000;
 /**
  * The one axios instance every API module uses, so cross-cutting behaviour lives in one place.
  *
- * Interceptors go here when they are needed, for example:
- *
- *   api.interceptors.request.use(config => {
- *     config.headers.Authorization = `Bearer ${getToken()}`;
- *     return config;
- *   });
- *   api.interceptors.response.use(
- *     response => response,
- *     error => { ...refresh the token, redirect on 401, report to monitoring...; return Promise.reject(error); },
- *   );
+ * Cross-cutting behaviour (the session token, the 401 handling below) lives here, so no page has to think about it.
  */
 export const api = axios.create({
   baseURL: API_BASE_URL,
@@ -39,17 +31,27 @@ export const api = axios.create({
   headers: { Accept: 'application/json' },
 });
 
-/**
- * Static API token, sent on every request until a real login flow exists. It comes from the server at run time (see lib/appConfig.ts) or, for
- * local development, from VITE_API_TOKEN in .env (a value of the backend's API_STATIC_TOKENS). (A token in a front-end bundle is visible to anyone who can load the page: fine for an internal
- * stop-gap, replace it with a login flow before the UI is exposed.)
- */
-const API_TOKEN: string = setting('VITE_API_TOKEN', import.meta.env.VITE_API_TOKEN as string | undefined);
-
+/** Every request carries the user's ModelOS session token (see lib/session.ts), when there is one. */
 api.interceptors.request.use(config => {
-  if (API_TOKEN) config.headers.set('Authorization', `Bearer ${API_TOKEN}`);
+  const token = getToken();
+  if (token) config.headers.set('Authorization', `Bearer ${token}`);
   return config;
 });
+
+/**
+ * A 401 means the server no longer accepts the session: it ran out, or the token is not one this server trusts. Forget the token so the
+ * app shows "Return to ModelOS" instead of a screen full of failing requests. The two public session calls are exempt: the gate handles those itself.
+ */
+api.interceptors.response.use(
+  response => response,
+  (error: unknown) => {
+    if (axios.isAxiosError(error) && error.response?.status === 401 && hasStoredToken() && !String(error.config?.url ?? '').startsWith('/auth/')) {
+      const stored = getToken();
+      endSession(stored === '' || (secondsLeft(stored) ?? 1) <= 0 ? 'expired' : 'invalid');
+    }
+    return Promise.reject(error);
+  },
+);
 
 /** The structured error the backend returns ({ success: false, error: { code, message, details, request_id } }), if any. */
 export function getApiErrorBody(error: unknown): ApiErrorBody['error'] | null {
