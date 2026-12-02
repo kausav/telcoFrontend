@@ -313,6 +313,9 @@ export interface ErEntity {
   position?: { x: number; y: number } | null;
 }
 
+/** For parents whose `fanOutBy` attribute equals `value`: how many children each gets (both ends included). */
+export interface ErFanOutGroup { value: string | number | boolean | null; minChildren: number; maxChildren: number }
+
 export interface ErRelationship {
   id: string;
   name: string;
@@ -321,6 +324,12 @@ export interface ErRelationship {
   fromAttribute: string | null;
   toAttribute: string | null;
   cardinality: ErCardinality;
+  /** How many child rows each parent row gets (both set, or neither). The same number twice means exactly that many. */
+  minChildren?: number | null;
+  maxChildren?: number | null;
+  /** An attribute of the parent that decides the number of children; `fanOutGroups` give each of its values a range. */
+  fanOutBy?: string | null;
+  fanOutGroups?: ErFanOutGroup[];
 }
 
 export type ErRuleOp = '<' | '<=' | '>' | '>=' | '=' | '!=';
@@ -336,6 +345,8 @@ export interface ErBusinessRule {
   value?: number | string | null;
   factor?: number;
   description?: string;
+  /** A relationship that leads from `entityId` (the child) to its parent: `otherAttributeId` is then an attribute of that parent. */
+  viaRelationship?: string | null;
 }
 
 /** A catalog scenario (or journey) the model was drafted for. */
@@ -482,13 +493,50 @@ export interface ErRuleCheck {
   repaired: number;
   /** False when the rule could not be applied to this model (the issues say why). */
   applied: boolean;
+  category?: string;
+  acrossRelationship?: boolean;
   ok: boolean;
+}
+
+export type ErReportCategory = 'referential' | 'keys' | 'cardinality' | 'rules' | 'temporal';
+
+export interface ErCheckItem {
+  id: string;
+  category: ErReportCategory;
+  name: string;
+  entity: string;
+  relationshipId?: string | null;
+  status: 'pass' | 'fail' | 'info' | 'skipped';
+  evaluated: number;
+  violations: number;
+  detail: string;
+  /** A few offending rows, in words. */
+  samples: string[];
+}
+
+export interface ErCategoryScore {
+  category: ErReportCategory;
+  label: string;
+  evaluated: number;
+  violations: number;
+  /** Share of what was evaluated that passed, 0 to 1; null when nothing was evaluated. */
+  passRate: number | null;
+  status: 'pass' | 'fail' | 'none';
+}
+
+/** The data-quality scorecard, measured from the rows themselves. */
+export interface ErDataReport {
+  ok: boolean;
+  categories: ErCategoryScore[];
+  checks: ErCheckItem[];
+  rowCounts: Record<string, number>;
 }
 
 export interface ErDataResponse {
   tables: ErTable[];
   /** Run on the rows themselves: orphans, repeated keys, empty required values, business rules. */
   check: { ok: boolean; links: ErLinkCheck[]; duplicateKeys: string[]; emptyRequired: string[]; ruleChecks?: ErRuleCheck[] };
+  report?: ErDataReport | null;
   rules: ErFieldRule[];
   issues: ErIssue[];
   seed: number;

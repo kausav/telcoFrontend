@@ -1,6 +1,6 @@
 // Pure helpers for editing, laying out and exporting an ER model. No React and no network, so every function can be tested on its own.
 // The model's rules (what is an error, what is a warning) live on the server (POST /er/validate); nothing here repeats them.
-import type { ErAttribute, ErBusinessRule, ErCardinality, ErEntity, ErModel, ErOrigin, ErRelationship, ErRuleOp } from '../api/types';
+import type { ErAttribute, ErBusinessRule, ErCardinality, ErEntity, ErFanOutGroup, ErModel, ErOrigin, ErRelationship, ErRuleOp } from '../api/types';
 
 export const ENTITY_WIDTH = 248;
 export const HEADER_HEIGHT = 32;
@@ -116,12 +116,15 @@ export const updateEntity = (model: ErModel, id: string, patch: Partial<Pick<ErE
 export const setEntityPosition = (model: ErModel, id: string, position: { x: number; y: number }): ErModel =>
   mapEntity(model, id, e => ({ ...e, position }));
 
-export const removeEntity = (model: ErModel, id: string): ErModel => ({
-  ...model,
-  entities: model.entities.filter(e => e.id !== id),
-  relationships: model.relationships.filter(r => r.fromEntity !== id && r.toEntity !== id),
-  rules: (model.rules ?? []).filter(r => r.entityId !== id),
-});
+export const removeEntity = (model: ErModel, id: string): ErModel => {
+  const gone = new Set(model.relationships.filter(r => r.fromEntity === id || r.toEntity === id).map(r => r.id));
+  return {
+    ...model,
+    entities: model.entities.filter(e => e.id !== id),
+    relationships: model.relationships.filter(r => !gone.has(r.id)),
+    rules: (model.rules ?? []).filter(r => r.entityId !== id && !(r.viaRelationship && gone.has(r.viaRelationship))),
+  };
+};
 
 export function addAttribute(model: ErModel, entityId: string): { model: ErModel; id: string } {
   const id = newId('att');
@@ -153,6 +156,7 @@ export const removeAttribute = (model: ErModel, entityId: string, attributeId: s
     ...r,
     fromAttribute: r.fromAttribute === attributeId ? null : r.fromAttribute,
     toAttribute: r.toAttribute === attributeId ? null : r.toAttribute,
+    ...(r.fanOutBy === attributeId ? { fanOutBy: null, fanOutGroups: [] } : {}),                // the groups were by this attribute
   })),
 });
 
@@ -179,6 +183,15 @@ export const updateRelationship = (model: ErModel, id: string, patch: Partial<Om
     const next = { ...r, ...patch };
     if (patch.fromEntity && patch.fromEntity !== r.fromEntity && !('fromAttribute' in patch)) next.fromAttribute = null;
     if (patch.toEntity && patch.toEntity !== r.toEntity && !('toAttribute' in patch)) next.toAttribute = null;
+    // The groups are by an attribute of the parent, which a change of ends or of cardinality can make a different entity; a range only fits links with many children.
+    if ((patch.fromEntity && patch.fromEntity !== r.fromEntity) || (patch.toEntity && patch.toEntity !== r.toEntity) || (patch.cardinality && patch.cardinality !== r.cardinality)) {
+      next.fanOutBy = null;
+      next.fanOutGroups = [];
+    }
+    if (patch.cardinality && !canSetChildren(patch.cardinality)) {
+      next.minChildren = null;
+      next.maxChildren = null;
+    }
     return next;
   }),
 });
@@ -204,6 +217,7 @@ export const updateRule = (model: ErModel, id: string, patch: Partial<Omit<ErBus
       const attributes = model.entities.find(e => e.id === patch.entityId)?.attributes.filter(a => !a.isPrimaryKey) ?? [];
       next.attributeId = attributes[0]?.id ?? '';
       next.otherAttributeId = attributes[1]?.id ?? null;
+      next.viaRelationship = null;
     }
     return next;
   }),
@@ -214,15 +228,82 @@ export const removeRule = (model: ErModel, id: string): ErModel => ({ ...model, 
 /** A rule in words, for the editor: "orders: total <= 2 × limit". Names that are gone read as "?". */
 export function describeBusinessRule(model: ErModel, rule: ErBusinessRule): string {
   const entity = model.entities.find(e => e.id === rule.entityId);
-  const name = (id: string | null | undefined) => entity?.attributes.find(a => a.id === id)?.name ?? '?';
+  const via = rule.viaRelationship ? model.relationships.find(r => r.id === rule.viaRelationship) : undefined;
+  const parent = via ? parentOf(model, via) : undefined;
+  const name = (id: string | null | undefined, owner = entity) => owner?.attributes.find(a => a.id === id)?.name ?? '?';
   const factor = rule.factor && rule.factor !== 1 ? `${rule.factor} × ` : '';
-  const right = rule.otherAttributeId ? `${factor}${name(rule.otherAttributeId)}` : String(rule.value ?? '?');
+  const right = rule.otherAttributeId
+    ? (rule.viaRelationship ? `${factor}${parent?.name ?? '?'}.${name(rule.otherAttributeId, parent)}` : `${factor}${name(rule.otherAttributeId)}`)
+    : String(rule.value ?? '?');
   return `${entity?.name ?? '?'}: ${name(rule.attributeId)} ${rule.op} ${right}`;
+}
+
+/** The "one" side of a relationship (the entity whose rows are the parents), or undefined for many-to-many, which has no foreign key. */
+export function parentOf(model: ErModel, rel: ErRelationship): ErEntity | undefined {
+  const id = rel.cardinality === 'many_to_one' ? rel.toEntity : rel.cardinality === 'many_to_many' ? '' : rel.fromEntity;
+  return model.entities.find(e => e.id === id);
+}
+
+/** Only links where one parent has many children can be given a number of children per parent. */
+export const canSetChildren = (cardinality: ErCardinality): boolean => cardinality === 'one_to_many' || cardinality === 'many_to_one';
+
+/**
+ * The entities whose row count comes from their parents: the child of a relationship that sets how many children each parent gets. Their count is the sum over the
+ * parents, so it is not asked for. Mirrors the server: the first such link of a child decides, and a link from an entity to itself does not count.
+ */
+export function drivenEntities(model: ErModel): Map<string, ErRelationship> {
+  const driven = new Map<string, ErRelationship>();
+  for (const rel of model.relationships) {
+    if (!canSetChildren(rel.cardinality) || rel.fromEntity === rel.toEntity) continue;
+    const hasRange = rel.minChildren !== null && rel.minChildren !== undefined && rel.maxChildren !== null && rel.maxChildren !== undefined;
+    const hasGroups = !!rel.fanOutBy && (rel.fanOutGroups?.length ?? 0) > 0;
+    const childId = rel.cardinality === 'many_to_one' ? rel.fromEntity : rel.toEntity;
+    if ((hasRange || hasGroups) && !driven.has(childId)) driven.set(childId, rel);
+  }
+  return driven;
+}
+
+/** The relationships that lead from an entity (as the child) to a parent, with that parent: what a rule can reach across. */
+export function parentLinksOf(model: ErModel, entityId: string): { rel: ErRelationship; parent: ErEntity }[] {
+  const out: { rel: ErRelationship; parent: ErEntity }[] = [];
+  for (const rel of model.relationships) {
+    if (rel.cardinality === 'many_to_many') continue;
+    const childId = rel.cardinality === 'many_to_one' ? rel.fromEntity : rel.toEntity;
+    const parent = parentOf(model, rel);
+    if (childId === entityId && parent && parent.id !== entityId) out.push({ rel, parent });
+  }
+  return out;
+}
+
+/** Sets how many children each parent gets. Empty boxes clear it (the spread then follows the child's row count); a half-filled pair stays half-filled until the other is typed. */
+export const setChildrenRange = (model: ErModel, id: string, patch: { minChildren?: number | null; maxChildren?: number | null }): ErModel =>
+  updateRelationship(model, id, patch);
+
+export function addFanOutGroup(model: ErModel, id: string): ErModel {
+  const rel = model.relationships.find(r => r.id === id);
+  if (!rel) return model;
+  const group: ErFanOutGroup = { value: '', minChildren: rel.minChildren ?? 1, maxChildren: rel.maxChildren ?? rel.minChildren ?? 1 };
+  return updateRelationship(model, id, { fanOutGroups: [...(rel.fanOutGroups ?? []), group] });
+}
+
+export function updateFanOutGroup(model: ErModel, id: string, index: number, patch: Partial<ErFanOutGroup>): ErModel {
+  const rel = model.relationships.find(r => r.id === id);
+  if (!rel) return model;
+  return updateRelationship(model, id, { fanOutGroups: (rel.fanOutGroups ?? []).map((g, i) => (i === index ? { ...g, ...patch } : g)) });
+}
+
+export function removeFanOutGroup(model: ErModel, id: string, index: number): ErModel {
+  const rel = model.relationships.find(r => r.id === id);
+  return rel ? updateRelationship(model, id, { fanOutGroups: (rel.fanOutGroups ?? []).filter((_, i) => i !== index) }) : model;
 }
 
 export const RULE_OPS: ErRuleOp[] = ['<', '<=', '>', '>=', '=', '!='];
 
-export const removeRelationship = (model: ErModel, id: string): ErModel => ({ ...model, relationships: model.relationships.filter(r => r.id !== id) });
+export const removeRelationship = (model: ErModel, id: string): ErModel => ({
+  ...model,
+  relationships: model.relationships.filter(r => r.id !== id),
+  rules: (model.rules ?? []).filter(r => r.viaRelationship !== id),                       // a rule that reached across it has nothing to follow
+});
 
 // ---------------------------------------------------------------------------------------------------------------------------
 // Export
@@ -332,6 +413,14 @@ export function modelFromJson(text: string): ErModel | null {
     fromAttribute: r?.fromAttribute ? String(r.fromAttribute) : null,
     toAttribute: r?.toAttribute ? String(r.toAttribute) : null,
     cardinality: CARDINALITY_OPTIONS.some(o => o.value === r?.cardinality) ? (r.cardinality as ErCardinality) : 'one_to_many',
+    minChildren: wholeOrNull(r?.minChildren),
+    maxChildren: wholeOrNull(r?.maxChildren),
+    fanOutBy: r?.fanOutBy ? String(r.fanOutBy) : null,
+    fanOutGroups: (Array.isArray(r?.fanOutGroups) ? r.fanOutGroups : []).map(g => ({
+      value: g?.value === null || g?.value === undefined ? '' : (g.value as ErFanOutGroup['value']),
+      minChildren: wholeOrNull(g?.minChildren) ?? 0,
+      maxChildren: wholeOrNull(g?.maxChildren) ?? 0,
+    })),
   }));
   const rules: ErBusinessRule[] = (Array.isArray(raw.rules) ? raw.rules : []).map(r => ({
     id: typeof r?.id === 'string' && r.id ? r.id : newId('rule'),
@@ -343,11 +432,14 @@ export function modelFromJson(text: string): ErModel | null {
     value: r?.value ?? null,
     factor: Number.isFinite(r?.factor) ? Number(r.factor) : 1,
     description: String(r?.description ?? ''),
+    viaRelationship: r?.viaRelationship ? String(r.viaRelationship) : null,
   }));
   const scenarios = (Array.isArray(raw.scenarios) ? raw.scenarios : [])
     .filter(s => s && typeof s.id === 'string' && s.id)
     .map(s => ({ id: s.id, label: String(s.label ?? ''), kind: s.kind === 'journey' ? ('journey' as const) : ('scenario' as const) }));
   return withLayout({ name: String(raw.name ?? ''), description: String(raw.description ?? ''), style: String(raw.style || 'er'), entities, relationships, rules, scenarios });
 }
+
+const wholeOrNull = (value: unknown): number | null => (typeof value === 'number' && Number.isInteger(value) && value >= 0 ? value : null);
 
 const originOf = (value: unknown): ErOrigin => (value === 'scenario' ? 'scenario' : 'input');

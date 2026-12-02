@@ -2,8 +2,9 @@ import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { AlertTriangle, ArrowDown, ArrowUp, Info, Plus, Trash2 } from 'lucide-react';
 import type { ErBusinessRule, ErEntity, ErIssue, ErModel, ErRelationship, ErRuleOp } from '../../api/types';
 import {
-  CARDINALITY_OPTIONS, GENERIC_TYPES, RULE_OPS, addAttribute, addEntity, addRelationship, addRule, describeBusinessRule, foreignKeyIds, moveAttribute,
-  removeAttribute, removeEntity, removeRelationship, removeRule, updateAttribute, updateEntity, updateModelInfo, updateRelationship, updateRule,
+  CARDINALITY_OPTIONS, GENERIC_TYPES, RULE_OPS, addAttribute, addEntity, addFanOutGroup, addRelationship, addRule, canSetChildren, describeBusinessRule, foreignKeyIds,
+  moveAttribute, parentLinksOf, parentOf, removeAttribute, removeEntity, removeFanOutGroup, removeRelationship, removeRule, updateAttribute, updateEntity, updateFanOutGroup,
+  updateModelInfo, updateRelationship, updateRule,
 } from '../../lib/erModel';
 import { Check, FIELD, TextField } from './ErFields';
 import type { Selection } from './useErModel';
@@ -226,12 +227,90 @@ function RelationshipCard({ model, rel, on, edit, onToggle, onGone }: { model: E
               {CARDINALITY_OPTIONS.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
             </select>
           </label>
+          {canSetChildren(rel.cardinality) && <ChildrenPerParent model={model} rel={rel} edit={edit} />}
           <div className="text-right">
             <button type="button" onClick={() => { edit(m => removeRelationship(m, rel.id)); onGone(); }} className="wb-link text-[#9C1936] focus-techm">Delete relationship</button>
           </div>
         </div>
       )}
     </li>
+  );
+}
+
+/** A whole number from 0 to 1000 typed into a box: the number, null when the box is empty, undefined when it is not a number (the old value stays). */
+function countFrom(text: string): number | null | undefined {
+  const t = text.trim();
+  if (t === '') return null;
+  return /^\d{1,4}$/.test(t) && Number(t) <= 1000 ? Number(t) : undefined;
+}
+
+/** How many child rows each parent row gets: one range for every parent, or a range per value of a parent attribute. Left empty, the spread follows the child's row count. */
+function ChildrenPerParent({ model, rel, edit }: { model: ErModel; rel: ErRelationship; edit: Edit }) {
+  const parent = parentOf(model, rel);
+  const child = model.entities.find(e => e.id === (rel.cardinality === 'many_to_one' ? rel.fromEntity : rel.toEntity));
+  const keys = useMemo(() => foreignKeyIds(model), [model]);
+  const candidates = (parent?.attributes ?? []).filter(a => !a.isPrimaryKey && !keys.has(a.id));
+  const set = (patch: Partial<Omit<ErRelationship, 'id'>>) => edit(m => updateRelationship(m, rel.id, patch));
+  const hasMin = rel.minChildren !== null && rel.minChildren !== undefined;
+  const hasMax = rel.maxChildren !== null && rel.maxChildren !== undefined;
+  const half = hasMin !== hasMax;
+  const groups = rel.fanOutGroups ?? [];
+  return (
+    <fieldset className="border border-[#0B0B0C]/12 rounded-xs p-2 space-y-2 bg-[#FAFAF8]">
+      <legend className="wb-cap text-[#0B0B0C]/60 px-1">Children per {parent?.name || 'parent'}</legend>
+      <p className="text-[11px] text-[#4A4A48]">
+        How many {child?.name || 'child'} rows each {parent?.name || 'parent'} gets. Use the same number twice for exactly that many. Leave empty to let the spread follow the number of rows asked for.
+      </p>
+      <div className="grid grid-cols-2 gap-2">
+        <label className="block min-w-0">
+          <span className="wb-cap text-[#0B0B0C]/60 block mb-1">Fewest</span>
+          <TextField
+            value={rel.minChildren === null || rel.minChildren === undefined ? '' : String(rel.minChildren)}
+            label="Fewest children per parent"
+            placeholder="e.g. 1"
+            onCommit={v => { const n = countFrom(v); if (n !== undefined) set({ minChildren: n, ...(n !== null && (rel.maxChildren ?? null) === null ? { maxChildren: n } : {}) }); }}
+          />
+        </label>
+        <label className="block min-w-0">
+          <span className="wb-cap text-[#0B0B0C]/60 block mb-1">Most</span>
+          <TextField
+            value={rel.maxChildren === null || rel.maxChildren === undefined ? '' : String(rel.maxChildren)}
+            label="Most children per parent"
+            placeholder="e.g. 3"
+            onCommit={v => { const n = countFrom(v); if (n !== undefined) set({ maxChildren: n, ...(n !== null && (rel.minChildren ?? null) === null ? { minChildren: n } : {}) }); }}
+          />
+        </label>
+      </div>
+      {half && <p role="status" className="text-[11px] text-[#B4122B]">Set both numbers, or clear both.</p>}
+      <label className="block">
+        <span className="wb-cap text-[#0B0B0C]/60 block mb-1">Different by {parent?.name || 'parent'} attribute</span>
+        <select
+          value={rel.fanOutBy ?? ''}
+          onChange={e => set({ fanOutBy: e.target.value || null, fanOutGroups: e.target.value === (rel.fanOutBy ?? '') ? groups : [] })}
+          className={`${FIELD} cursor-pointer`}
+          aria-label="Attribute that decides the number of children"
+        >
+          <option value="">(the same for every {parent?.name || 'parent'})</option>
+          {candidates.map(a => <option key={a.id} value={a.id}>{a.name || 'unnamed'}</option>)}
+        </select>
+      </label>
+      {rel.fanOutBy && (
+        <div className="space-y-1.5">
+          <ul className="space-y-1.5" aria-label="Children per value">
+            {groups.map((g, i) => (
+              <li key={i} className="grid grid-cols-[1fr_3.5rem_3.5rem_auto] gap-1.5 items-center">
+                <TextField value={g.value === null || g.value === undefined ? '' : String(g.value)} label={`Value ${i + 1}`} placeholder="Value" onCommit={v => edit(m => updateFanOutGroup(m, rel.id, i, { value: v.trim() }))} />
+                <TextField value={String(g.minChildren)} label={`Fewest for value ${i + 1}`} placeholder="min" onCommit={v => { const n = countFrom(v); if (n !== undefined && n !== null) edit(m => updateFanOutGroup(m, rel.id, i, { minChildren: n, maxChildren: Math.max(g.maxChildren, n) })); }} />
+                <TextField value={String(g.maxChildren)} label={`Most for value ${i + 1}`} placeholder="max" onCommit={v => { const n = countFrom(v); if (n !== undefined && n !== null) edit(m => updateFanOutGroup(m, rel.id, i, { maxChildren: n, minChildren: Math.min(g.minChildren, n) })); }} />
+                <IconButton label={`Remove value ${i + 1}`} danger onClick={() => edit(m => removeFanOutGroup(m, rel.id, i))}><Trash2 className="w-3.5 h-3.5" /></IconButton>
+              </li>
+            ))}
+          </ul>
+          <button type="button" onClick={() => edit(m => addFanOutGroup(m, rel.id))} className="wb-ghost h-7 px-2.5 text-[12px]"><Plus className="w-3.5 h-3.5" aria-hidden="true" /> Add a value</button>
+          <p className="text-[11px] text-[#0B0B0C]/60">A {parent?.name || 'parent'} whose value is not listed uses the numbers above (one child when they are empty).</p>
+        </div>
+      )}
+    </fieldset>
   );
 }
 
@@ -260,7 +339,7 @@ function RulesTab({ model, edit }: { model: ErModel; edit: Edit }) {
   const [openId, setOpenId] = useState<string | null>(null);
   return (
     <div className="space-y-2">
-      <p className="text-[12px] text-[#4A4A48]">Rules the generated data must follow. Rows that break one are corrected, and the Data tab reports how many were.</p>
+      <p className="text-[12px] text-[#4A4A48]">Rules the generated data must follow. Rows that break one are corrected, and the Data tab reports how many were. A rule can compare with the row's parent too, for example a SIM's activation date with its subscription's start date.</p>
       <button
         type="button"
         disabled={!canAdd}
@@ -283,6 +362,9 @@ function RuleCard({ model, rule, on, onToggle, edit }: { model: ErModel; rule: E
   const attributes = (entity?.attributes ?? []).filter(a => !a.isPrimaryKey);
   const set = (patch: Partial<Omit<ErBusinessRule, 'id'>>) => edit(m => updateRule(m, rule.id, patch));
   const againstValue = !rule.otherAttributeId;
+  const keys = useMemo(() => foreignKeyIds(model), [model]);
+  const parents = useMemo(() => parentLinksOf(model, rule.entityId), [model, rule.entityId]);
+  const compared = rule.viaRelationship && rule.otherAttributeId ? `${rule.viaRelationship}::${rule.otherAttributeId}` : rule.otherAttributeId ?? '';
   return (
     <li className="border rounded-xs bg-white border-[#0B0B0C]/18">
       <button type="button" onClick={onToggle} aria-expanded={on} className="w-full flex items-center gap-2 px-3 min-h-9 py-1.5 text-left cursor-pointer focus-techm">
@@ -316,12 +398,24 @@ function RuleCard({ model, rule, on, onToggle, edit }: { model: ErModel; rule: E
           <label className="block">
             <span className="wb-cap text-[#0B0B0C]/60 block mb-1">Compared with</span>
             <select
-              value={rule.otherAttributeId ?? ''}
-              onChange={e => set(e.target.value ? { otherAttributeId: e.target.value, value: null } : { otherAttributeId: null, factor: 1, value: rule.value ?? 0 })}
+              value={compared}
+              onChange={e => {
+                const v = e.target.value;
+                if (!v) set({ otherAttributeId: null, viaRelationship: null, factor: 1, value: rule.value ?? 0 });
+                else if (v.includes('::')) { const [via, other] = v.split('::'); set({ viaRelationship: via, otherAttributeId: other, value: null }); }
+                else set({ viaRelationship: null, otherAttributeId: v, value: null });
+              }}
               className={`${FIELD} cursor-pointer`}
             >
               <option value="">a fixed value</option>
-              {attributes.filter(a => a.id !== rule.attributeId).map(a => <option key={a.id} value={a.id}>{a.name || 'unnamed'}</option>)}
+              <optgroup label={entity?.name || 'This entity'}>
+                {attributes.filter(a => a.id !== rule.attributeId).map(a => <option key={a.id} value={a.id}>{a.name || 'unnamed'}</option>)}
+              </optgroup>
+              {parents.map(({ rel, parent }) => (
+                <optgroup key={rel.id} label={`${parent.name || 'Parent'} (each row's own ${parent.name || 'parent'})`}>
+                  {parent.attributes.filter(a => !a.isPrimaryKey && !keys.has(a.id)).map(a => <option key={a.id} value={`${rel.id}::${a.id}`}>{parent.name}.{a.name || 'unnamed'}</option>)}
+                </optgroup>
+              ))}
             </select>
           </label>
           {againstValue ? (

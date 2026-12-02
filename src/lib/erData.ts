@@ -1,10 +1,15 @@
-import type { ErCellValue, ErDataResponse, ErFieldRule, ErModel, ErTable } from '../api/types';
+import type { ErCategoryScore, ErCellValue, ErDataResponse, ErFieldRule, ErModel, ErTable } from '../api/types';
+import { drivenEntities } from './erModel';
 import { ER_DATA_LIMITS } from './erInput';
 import { zipText } from './zip';
 
-/** Rows asked for each entity: the person's number, or the default for an entity they have not set. Ids that left the model are dropped. */
+/**
+ * Rows asked for each entity: the person's number, or the default for an entity they have not set. Ids that left the model are dropped. An entity whose rows come
+ * from its parents (a relationship says how many children each parent gets) is left out: the server works out its count, and asking for one would only be ignored.
+ */
 export function rowCountsFor(model: ErModel, chosen: Record<string, number>): Record<string, number> {
-  return Object.fromEntries(model.entities.map(e => [e.id, chosen[e.id] ?? ER_DATA_LIMITS.defaultRows]));
+  const driven = drivenEntities(model);
+  return Object.fromEntries(model.entities.filter(e => !driven.has(e.id)).map(e => [e.id, chosen[e.id] ?? ER_DATA_LIMITS.defaultRows]));
 }
 
 /** Why the counts cannot be generated, or null. The server checks the same limits; this saves the round trip. */
@@ -92,4 +97,11 @@ export function integritySummary(check: ErDataResponse['check']): string {
     parts.push(broken.length ? `business rules broken: ${broken.map(r => r.name || r.entity).join(', ')}` : `${rules.length} business ${rules.length === 1 ? 'rule' : 'rules'} held`);
   }
   return parts.join(' · ');
+}
+
+/** A category's pass rate for display. Rounded down, so a category with any failure never reads 100%; "not checked" when nothing was evaluated. */
+export function rateText(score: Pick<ErCategoryScore, 'passRate' | 'violations'>): string {
+  if (score.passRate === null || score.passRate === undefined) return 'not checked';
+  if (score.violations === 0) return '100%';
+  return `${Math.min(99.9, Math.floor(score.passRate * 1000) / 10).toFixed(1)}%`;
 }

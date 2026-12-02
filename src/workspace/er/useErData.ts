@@ -56,7 +56,7 @@ export function useErData(model: ErModel | null, hasErrors: boolean) {
       setResult(response);
       setGeneratedFor(key);
       setStatus('idle');
-      notify(`${response.totalRows.toLocaleString()} rows generated across ${response.tables.length} tables.`, response.check.ok ? 'success' : 'warning');
+      notify(`${response.totalRows.toLocaleString()} rows generated across ${response.tables.length} tables.`, response.check.ok && (response.report?.ok ?? true) ? 'success' : 'warning');
     } catch (e) {
       if (controller.signal.aborted) return;
       setStatus('error');

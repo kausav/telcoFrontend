@@ -3,8 +3,10 @@ import { AlertTriangle, CheckCircle2, Download, KeyRound, Link2, Loader2, Play, 
 import type { ErCellValue, ErModel } from '../../api/types';
 import { describeRule, fileSafe, integritySummary, tableToCsv, tablesToJson, zipOfCsv } from '../../lib/erData';
 import { ER_DATA_LIMITS } from '../../lib/erInput';
+import { drivenEntities } from '../../lib/erModel';
 import { downloadBytes, downloadText } from '../../lib/exportData';
 import { Check, FIELD } from './ErFields';
+import { ErReportCard } from './ErReportCard';
 import type { ErData } from './useErData';
 
 const PREVIEW_ROWS = 100;
@@ -18,6 +20,7 @@ export function ErDataPanel({ model, data, hasErrors }: { model: ErModel | null;
   const entityName = useMemo(() => new Map((model?.entities ?? []).map(e => [e.id, e.name])), [model]);
   const attributeName = useMemo(() => new Map((model?.entities ?? []).flatMap(e => e.attributes.map(a => [a.id, a.name] as const))), [model]);
   const modelFile = fileSafe(model?.name ?? '', 'er-model');
+  const driven = useMemo(() => (model ? drivenEntities(model) : new Map()), [model]);
 
   if (!model || model.entities.length === 0) {
     return (
@@ -43,8 +46,11 @@ export function ErDataPanel({ model, data, hasErrors }: { model: ErModel | null;
         <ul className="grid gap-1.5 sm:grid-cols-2 xl:grid-cols-3">
           {model.entities.map(entity => (
             <li key={entity.id} className="flex items-center gap-2 border border-[#D3D2CE] rounded-xs px-2 py-1 bg-[#FBFBF9]">
-              <label htmlFor={`rows-${entity.id}`} className="flex-1 min-w-0 truncate text-[13px]" title={entity.name}>{entity.name || 'Unnamed'}</label>
+              <label htmlFor={driven.has(entity.id) ? undefined : `rows-${entity.id}`} className="flex-1 min-w-0 truncate text-[13px]" title={entity.name}>{entity.name || 'Unnamed'}</label>
               <div className="w-20 shrink-0">
+                {driven.has(entity.id) ? (
+                  <span id={`rows-${entity.id}`} className="block text-right text-[11px] text-[#0B0B0C]/55" title="The number of rows comes from the children-per-parent setting of its relationship">from parents</span>
+                ) : (
                 <input
                   id={`rows-${entity.id}`}
                   type="number"
@@ -56,6 +62,7 @@ export function ErDataPanel({ model, data, hasErrors }: { model: ErModel | null;
                   onChange={e => data.setRows(entity.id, e.target.value === '' ? NaN : Math.trunc(Number(e.target.value)))}
                   className={`${FIELD} text-right tabular-nums`}
                 />
+                )}
               </div>
             </li>
           ))}
@@ -77,7 +84,7 @@ export function ErDataPanel({ model, data, hasErrors }: { model: ErModel | null;
             <div className="pb-1.5"><Check checked={data.useProfile} onChange={data.setUseProfile} text="Follow my uploaded data" title="Use the values, ranges and empty share seen in your files. Personal data (names, emails, numbers like card or ID) is never copied: it is made up." /></div>
           )}
           <div className="ml-auto flex items-center gap-2">
-            <span className="wb-cap text-[#0B0B0C]/60 tabular-nums">{Number.isFinite(data.total) ? data.total.toLocaleString() : 0} rows</span>
+            <span className="wb-cap text-[#0B0B0C]/60 tabular-nums">{Number.isFinite(data.total) ? data.total.toLocaleString() : 0} rows{driven.size > 0 ? ' + rows from parents' : ''}</span>
             {data.status === 'generating' ? (
               <button type="button" onClick={data.cancel} className="h-9 px-3 inline-flex items-center gap-2 rounded-xs border border-[#0B0B0C]/25 bg-white text-[13px] cursor-pointer focus-techm hover:border-[#0B0B0C]"><Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" /> Cancel</button>
             ) : (
@@ -118,6 +125,8 @@ export function ErDataPanel({ model, data, hasErrors }: { model: ErModel | null;
               </p>
             </div>
           </div>
+
+          {result.report && <ErReportCard report={result.report} />}
 
           {result.check.links.some(l => !l.ok) && (
             <ul className="text-[12px] space-y-0.5">
