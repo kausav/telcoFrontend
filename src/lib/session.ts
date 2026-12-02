@@ -25,23 +25,25 @@ export interface SessionClaims {
 type Listener = () => void;
 const listeners = new Set<Listener>();
 let endReason: SessionEndReason | null = null;
-let memoryToken = '';          // fallback when sessionStorage is blocked (private modes, embedded frames)
+// The in-memory copy is used ONLY when sessionStorage cannot be used at all (blocked, private modes, embedded frames). While storage works,
+// it is the single source of truth: clearing it (the browser's "Clear storage", or another script) ends the session on the next request.
+let memoryToken = '';
 
 function readStored(): string {
   try {
-    return window.sessionStorage.getItem(STORAGE_KEY) ?? memoryToken;
+    return window.sessionStorage.getItem(STORAGE_KEY) ?? '';
   } catch {
     return memoryToken;
   }
 }
 
 function writeStored(token: string): void {
-  memoryToken = token;
   try {
     if (token) window.sessionStorage.setItem(STORAGE_KEY, token);
     else window.sessionStorage.removeItem(STORAGE_KEY);
+    memoryToken = '';
   } catch {
-    /* storage unavailable: the in-memory copy still keeps this page working */
+    memoryToken = token;                       // storage unavailable: keep this page working from memory
   }
 }
 

@@ -23,7 +23,16 @@ export const LONG_TIMEOUT_MS = 5 * 60_000;
 /**
  * The one axios instance every API module uses, so cross-cutting behaviour lives in one place.
  *
- * Cross-cutting behaviour (the session token, the 401 handling below) lives here, so no page has to think about it.
+ * Interceptors go here when they are needed, for example:
+ *
+ *   api.interceptors.request.use(config => {
+ *     config.headers.Authorization = `Bearer ${getToken()}`;
+ *     return config;
+ *   });
+ *   api.interceptors.response.use(
+ *     response => response,
+ *     error => { ...refresh the token, redirect on 401, report to monitoring...; return Promise.reject(error); },
+ *   );
  */
 export const api = axios.create({
   baseURL: API_BASE_URL,
@@ -31,23 +40,42 @@ export const api = axios.create({
   headers: { Accept: 'application/json' },
 });
 
-/** Every request carries the user's ModelOS session token (see lib/session.ts), when there is one. */
+/**
+ * The ModelOS session token is the only credential. It is read from sessionStorage on every request (never cached), so clearing storage
+ * takes effect on the very next call:
+ *
+ *  - No token: the request is NOT sent. The session ends (Source redirects to ModelOS when deployed) and the call is rejected. This holds
+ *    whatever the backend is configured to accept.
+ *  - A token: it is sent as "Authorization: Bearer ...".
+ *  - A 401 from the server ends the session too (expired or not accepted).
+ *
+ * Only the public config call (/auth/config) may go without a token.
+ */
+const TOKENLESS_PATHS = ['/auth/config'];
+
+function isTokenlessPath(url: unknown): boolean {
+  const path = String(url ?? '');
+  return TOKENLESS_PATHS.some(p => path === p || path.startsWith(`${p}?`));
+}
+
 api.interceptors.request.use(config => {
   const token = getToken();
-  if (token) config.headers.set('Authorization', `Bearer ${token}`);
-  return config;
+  if (token) {
+    config.headers.set('Authorization', `Bearer ${token}`);
+    return config;
+  }
+  if (isTokenlessPath(config.url)) return config;
+  endSession(hasStoredToken() ? 'expired' : 'missing');
+  return Promise.reject(new axios.CanceledError('No session token: the request was not sent.'));
 });
 
-/**
- * A 401 means the server no longer accepts the session: it ran out, or the token is not one this server trusts. Forget the token so the
- * app shows "Return to ModelOS" instead of a screen full of failing requests. The two public session calls are exempt: the gate handles those itself.
- */
 api.interceptors.response.use(
   response => response,
   (error: unknown) => {
-    if (axios.isAxiosError(error) && error.response?.status === 401 && hasStoredToken() && !String(error.config?.url ?? '').startsWith('/auth/')) {
+    if (axios.isAxiosError(error) && error.response?.status === 401 && !String(error.config?.url ?? '').startsWith('/auth/')) {
       const stored = getToken();
-      endSession(stored === '' || (secondsLeft(stored) ?? 1) <= 0 ? 'expired' : 'invalid');
+      if (!hasStoredToken()) endSession('missing');
+      else endSession(stored === '' || (secondsLeft(stored) ?? 1) <= 0 ? 'expired' : 'invalid');
     }
     return Promise.reject(error);
   },
