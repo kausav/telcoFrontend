@@ -103,3 +103,15 @@ export function downloadText(filename: string, text: string, mime: string): void
   document.body.removeChild(anchor);
   URL.revokeObjectURL(url);
 }
+
+/** Hand bytes (a ZIP, say) to the browser as a file download. */
+export function downloadBytes(filename: string, bytes: Uint8Array, mime: string): void {
+  const url = URL.createObjectURL(new Blob([bytes as BlobPart], { type: mime }));
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = filename;
+  document.body.appendChild(anchor);
+  anchor.click();
+  document.body.removeChild(anchor);
+  URL.revokeObjectURL(url);
+}

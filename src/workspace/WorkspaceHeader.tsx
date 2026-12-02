@@ -1,9 +1,12 @@
 import React from 'react';
 import { Check, Lock } from 'lucide-react';
+import { useNavigate } from 'react-router-dom';
 import { BrandHeader } from '../components/BrandHeader';
+import { ROUTES } from '../routes';
 import { useWorkspace } from './WorkspaceProvider';
 
 export function WorkspaceHeader() {
+  const navigate = useNavigate();
   const {
     maxUnlockedStep,
     setMaxUnlockedStep,
@@ -55,6 +58,9 @@ export function WorkspaceHeader() {
       </nav>
 
       <div className="ml-auto flex items-center gap-3 shrink-0">
+        <button type="button" onClick={() => navigate(ROUTES.er)} className="wb-link text-[#0B0B0C]/70 hover:text-[#0B0B0C] focus-techm" title="Build an editable ER model from CSV, JSON or SQL">
+          ER model
+        </button>
         <>
           {maxUnlockedStep > 1 && (
             <button

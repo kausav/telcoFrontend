@@ -4,3 +4,4 @@ export const loadWorkspaceShell = () => import('./WorkspaceShell');
 export const loadScenarioStep = () => import('./steps/ScenarioStep');
 export const loadSchemaStep = () => import('./steps/SchemaStep');
 export const loadGenerateStep = () => import('./steps/GenerateStep');
+export const loadErModelPage = () => import('./er/ErModelPage');

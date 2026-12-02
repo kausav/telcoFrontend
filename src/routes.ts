@@ -4,7 +4,9 @@ export const ROUTES = {
   workspace: '/workspace',
   scenario: '/workspace/scenario',
   schema: '/workspace/schema',
-  generate: '/workspace/generate'
+  generate: '/workspace/generate',
+  /** The ER model tool: CSV, JSON or SQL in, an editable ER model out. */
+  er: '/workspace/er-model'
 } as const;
 
 export type WorkflowStep = 1 | 2 | 3;
