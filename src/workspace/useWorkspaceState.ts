@@ -325,7 +325,7 @@ export function useWorkspaceState({ studioOpen, step, navigateToStep }: Workspac
       setScenarioDetail(detail);
       setTypeOfData(detail.proposeRequest.typeOfData);
       setPromptText(detail.proposeRequest.businessScenario ?? '');
-      showToast(`Selected scenario: ${scenario.label} — specification loaded`, 'success');
+      // showToast(`Selected scenario: ${scenario.label} — specification loaded`, 'success');
     } catch (error) {
       if (turn !== scenarioTurn.current) return;
       setSelectedScenario('');

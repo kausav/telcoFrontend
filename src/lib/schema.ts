@@ -22,6 +22,7 @@ const SOURCE_LABELS: Record<string, string> = {
   DB_RECOMMENDED: 'Recommended variable',
   USER_SELECTED: 'User selected',
   USER_ADDED: 'Added by you',
+  CSV_IMPORT: 'Your CSV',
 };
 
 const PII = /(^|_)(name|email|phone|msisdn|imsi|address|dob|birth|ssn|pan|aadhaar|passport|ip_address|device_id|national_id)(_|$)/i;
