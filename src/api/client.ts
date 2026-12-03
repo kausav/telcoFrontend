@@ -1,7 +1,8 @@
 import axios, { AxiosError } from 'axios';
 import type { ApiErrorBody } from './types';
 import { setting } from '../lib/appConfig';
-import { endSession, getToken, hasStoredToken, secondsLeft } from '../lib/session';
+import { devToken } from '../lib/devToken';
+import { endSession, toEndReason, type SessionEndReason } from '../lib/session';
 
 /**
  * Backend base URL, from VITE_API_HOST. The value "same-origin" (or "/") means the page and the API come from the same server, as in
@@ -23,59 +24,38 @@ export const LONG_TIMEOUT_MS = 5 * 60_000;
 /**
  * The one axios instance every API module uses, so cross-cutting behaviour lives in one place.
  *
- * Interceptors go here when they are needed, for example:
- *
- *   api.interceptors.request.use(config => {
- *     config.headers.Authorization = `Bearer ${getToken()}`;
- *     return config;
- *   });
- *   api.interceptors.response.use(
- *     response => response,
- *     error => { ...refresh the token, redirect on 401, report to monitoring...; return Promise.reject(error); },
- *   );
+ * The user's ModelOS session is the cookie "modelos_access_token", which the browser sends on its own to this app's address (the page never
+ * reads it). `withCredentials` makes it travel as well when the API is on another listed address (local development against a separate backend).
  */
 export const api = axios.create({
   baseURL: API_BASE_URL,
   timeout: DEFAULT_TIMEOUT_MS,
   headers: { Accept: 'application/json' },
+  withCredentials: true,
 });
 
-/**
- * The ModelOS session token is the only credential. It is read from sessionStorage on every request (never cached), so clearing storage
- * takes effect on the very next call:
- *
- *  - No token: the request is NOT sent. The session ends (Source redirects to ModelOS when deployed) and the call is rejected. This holds
- *    whatever the backend is configured to accept.
- *  - A token: it is sent as "Authorization: Bearer ...".
- *  - A 401 from the server ends the session too (expired or not accepted).
- *
- * Only the public config call (/auth/config) may go without a token.
- */
-const TOKENLESS_PATHS = ['/auth/config'];
+/** Local development only (lib/devToken.ts): on localhost, where there is no cookie, send the token set with `npm run dev-token` as a bearer header. */
+api.interceptors.request.use(config => {
+  const token = devToken();
+  if (token) config.headers.set('Authorization', `Bearer ${token}`);
+  return config;
+});
 
-function isTokenlessPath(url: unknown): boolean {
-  const path = String(url ?? '');
-  return TOKENLESS_PATHS.some(p => path === p || path.startsWith(`${p}?`));
+/** Why the server refused the session, from the X-Session-Problem header of a 401 ("missing", "expired", otherwise "invalid"). */
+export function getSessionProblem(error: unknown): SessionEndReason {
+  return toEndReason(axios.isAxiosError(error) ? error.response?.headers?.['x-session-problem'] : undefined);
 }
 
-api.interceptors.request.use(config => {
-  const token = getToken();
-  if (token) {
-    config.headers.set('Authorization', `Bearer ${token}`);
-    return config;
-  }
-  if (isTokenlessPath(config.url)) return config;
-  endSession(hasStoredToken() ? 'expired' : 'missing');
-  return Promise.reject(new axios.CanceledError('No session token: the request was not sent.'));
-});
-
+/**
+ * A 401 means the server no longer accepts the session: the cookie is gone, it ran out, or it is not one this server trusts. End the session
+ * (Source then returns the user to ModelOS) instead of leaving a screen full of failing requests. The session call (/auth/me) is exempt: the
+ * gate handles it itself.
+ */
 api.interceptors.response.use(
   response => response,
   (error: unknown) => {
     if (axios.isAxiosError(error) && error.response?.status === 401 && !String(error.config?.url ?? '').startsWith('/auth/')) {
-      const stored = getToken();
-      if (!hasStoredToken()) endSession('missing');
-      else endSession(stored === '' || (secondsLeft(stored) ?? 1) <= 0 ? 'expired' : 'invalid');
+      endSession(getSessionProblem(error));
     }
     return Promise.reject(error);
   },
