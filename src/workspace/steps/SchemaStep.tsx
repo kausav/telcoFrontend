@@ -21,6 +21,7 @@ export function SchemaStep() {
     inputMode,
     isConfirming,
     isPipelineRunning,
+    originalNameOf,
     pipelineRun,
     selectedFieldId,
     setActiveTab,
@@ -360,7 +361,7 @@ export function SchemaStep() {
                             <button
                               onClick={(e) => {
                                 e.stopPropagation();
-                                setVariableModal({ mode: 'edit', name: field.name });
+                                setVariableModal({ mode: 'edit', name: originalNameOf(field) });
                               }}
                               disabled={!canReview}
                               title={canReview ? 'Edit this variable' : 'The schema is approved; run the pipeline again to change variables'}

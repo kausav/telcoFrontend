@@ -512,8 +512,10 @@ export function useWorkspaceState({ studioOpen, step, navigateToStep }: Workspac
     const originalSequence = new Map(draft.variables.map(v => [String(v.name), typeof v.sequence === 'number' ? v.sequence : undefined]));
     const editMap = new Map<string, Record<string, unknown>>();
     for (const f of fields) {
-      if (addedNames.has(f.name) || f.sequence === undefined || f.sequence === originalSequence.get(f.name)) continue;
-      editMap.set(f.name, { sequence: f.sequence });
+      // the server knows a proposed variable by the name it proposed, even when the reviewer renamed it
+      const proposed = originalNameOf(f);
+      if (addedNames.has(f.name) || f.sequence === undefined || f.sequence === originalSequence.get(proposed)) continue;
+      editMap.set(proposed, { sequence: f.sequence });
     }
     for (const [name, changes] of Object.entries(variableEdits) as [string, Record<string, unknown>][]) {
       if (deletedFieldNames.includes(name) || addedNames.has(name)) continue;
@@ -633,9 +635,10 @@ export function useWorkspaceState({ studioOpen, step, navigateToStep }: Workspac
     const doomedNames = new Set(doomed.map(f => f.name));
     // A variable the reviewer added has nothing to delete on the server: it is simply not sent.
     const addedNames = new Set(addedVariables.filter(v => doomedNames.has(v.name)).map(v => v.name));
-    const serverNames = doomed.map(f => f.name).filter(name => !addedNames.has(name));
+    // The server deletes a proposed variable by the name it proposed (a renamed one is still deleted under its old name).
+    const serverNames = doomed.filter(f => !addedNames.has(f.name)).map(f => originalNameOf(f));
     setFields(prev => prev.filter(f => !doomedIds.has(f.id)));
-    setVariableEdits(prev => Object.fromEntries(Object.entries(prev).filter(([name]) => !doomedNames.has(name))));
+    setVariableEdits(prev => Object.fromEntries(Object.entries(prev).filter(([name]) => !serverNames.includes(name))));
     setAddedVariables(prev => prev.filter(v => !addedNames.has(v.name)));
     setDeletedFieldNames(prev => [...prev, ...serverNames.filter(name => !prev.includes(name))]);
     setCheckedFieldIds([]);
@@ -645,6 +648,9 @@ export function useWorkspaceState({ studioOpen, step, navigateToStep }: Workspac
 
   // Variables can be added and changed until the schema is approved.
   const canReview = Boolean(draft) && !confirmed;
+  /** The name the server knows a row by: the name it proposed (rows keep an id built from it), or the reviewer's own for an added one. */
+  const originalNameOf = (field: { id: string; name: string }): string =>
+    addedVariables.some(v => v.name === field.name) || !field.id.startsWith('var-') ? field.name : field.id.slice('var-'.length);
   const sourceOf = (name: string): string =>
     String(draft?.variableSources?.[name.trim().toLowerCase()] ?? draft?.variableSources?.[name] ?? '').toUpperCase();
   /** The definition shown for a variable: as proposed, with the reviewer's changes applied (or the variable the reviewer added). */
@@ -677,19 +683,36 @@ export function useWorkspaceState({ studioOpen, step, navigateToStep }: Workspac
         showToast(`Updated "${definition.name}".`);
       }
     } else if (modal.mode === 'edit') {
+      // `modal.name` is the name the server knows; the reviewer's changes (a new name, a new type, ...) are kept under it.
+      const original = modal.name;
+      const base = draft.variables.find(v => v.name === original);
       const { sequence, ...others } = save.changes;
-      const merged = Object.keys(others).length ? { ...(variableEdits[modal.name] ?? {}), ...others } : variableEdits[modal.name];
-      if (merged) setVariableEdits(prev => ({ ...prev, [modal.name]: merged }));
-      const base = draft.variables.find(v => v.name === modal.name);
+      let merged: Record<string, unknown> | undefined = variableEdits[original];
+      if (Object.keys(others).length) {
+        merged = { ...(merged ?? {}), ...others };
+        // a name or type put back to what was proposed is no change at all
+        if (base && merged.name !== undefined && merged.name === base.name) delete merged.name;
+        if (base && merged.dtype !== undefined && String(merged.dtype).toLowerCase() === String(base.dtype ?? '').toLowerCase()) delete merged.dtype;
+        const kept = merged;
+        setVariableEdits(prev => {
+          const next = { ...prev };
+          if (Object.keys(kept).length) next[original] = kept; else delete next[original];
+          return next;
+        });
+      }
+      const shownName = String(merged?.name ?? original);
+      // a renamed variable keeps its source label and, when it is the entity key, stays the entity key
+      const renamedSources = { ...sources, [shownName.trim().toLowerCase()]: sourceOf(original) };
+      const shownEntityKey = entityKey === original ? shownName : entityKey;
       setFields(prev => {
         const next = prev.map(f => {
-          if (f.name !== modal.name) return f;
-          const shown = base ? toDataField({ ...base, ...(merged ?? {}) }, sources, entityKey) : f;
+          if (originalNameOf(f) !== original) return f;
+          const shown = base ? toDataField({ ...base, ...(merged ?? {}) }, renamedSources, shownEntityKey) : f;
           return { ...shown, id: f.id, sequence: typeof sequence === 'number' ? sequence : f.sequence };
         });
         return typeof sequence === 'number' ? bySequence(next) : next;
       });
-      showToast(`Updated "${modal.name}". Approve the schema to apply it.`);
+      showToast(`Updated "${shownName}". Approve the schema to apply it.`);
     }
     setVariableModal(null);
   };
@@ -934,6 +957,7 @@ export function useWorkspaceState({ studioOpen, step, navigateToStep }: Workspac
     canReview,
     variableFor,
     accessOf,
+    originalNameOf,
     handleSaveVariable,
     filteredFields,
     checkedFields,

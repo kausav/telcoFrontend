@@ -1,14 +1,16 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { X } from 'lucide-react';
 import type { SchemaVariable } from '../api/types';
+import { DTYPES, dtypesFor, nameProblem, nameTypeProblem } from '../lib/variableRules';
 
 /**
  * Add or edit one variable of the schema being reviewed (step 2, before POST /scenario/confirm).
  *
  * What a reviewer may change follows the backend:
  *  - `full`    a variable the reviewer added: everything.
- *  - `limited` a proposed variable the application owns: description, nullable, its generation parameters (the keys it already
- *              has) and, optionally, its sequence.
+ *  - `limited` a proposed variable the application owns: its name, its type (among those its generator can produce), description,
+ *              nullable, its generation parameters (the keys it already has) and, optionally, its sequence. Columns that refer to a
+ *              renamed variable follow the new name when the schema is approved.
  *  - `locked`  a variable owned by the database: only its sequence (change the definition in the database instead).
  *
  * Where a column sits in the delivered data is set by the system (customer before account, a start date before its end date, ...).
@@ -41,8 +43,6 @@ interface Generator {
   help: string;
 }
 
-const DTYPES = ['string', 'integer', 'float', 'boolean', 'date', 'datetime'];
-
 /** The generators a reviewer can set up with a few plain fields. The rest are offered under "Advanced" with a JSON box. */
 const GENERATORS: Generator[] = [
   { value: 'weighted_choice', label: 'Pick from a list of values', dtype: 'string', help: 'Each row gets one of the values; weights make some more common.',
@@ -71,20 +71,8 @@ const ADVANCED = ['beta', 'dependent_choice', 'e164_phone', 'generic', 'id_mirro
   'prefixed_uuid', 'segment_range', 'semantic_event', 'ts_add_field', 'ts_offset', 'date_offset', 'date_offset_range', 'tx_id', 'uniform_bounded',
   'uri_string', 'weighted_bucket', 'email_string'];
 
-const NAME = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
 const NUMERIC = new Set(['integer', 'int', 'float', 'decimal', 'number', 'numeric']);
 const BOOLEAN = new Set(['boolean', 'bool']);
-const TEMPORAL = new Set(['date', 'datetime', 'timestamp']);
-
-/** The few name conventions the backend enforces, so a mismatch is caught here and not at approval. */
-function nameProblem(name: string, dtype: string): string | null {
-  const n = name.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
-  if ((n.endsWith('_flag') || /^(is|has|can|should)_/.test(n)) && !BOOLEAN.has(dtype)) return `"${name}" reads like a yes/no column, so its type must be boolean`;
-  if (/(_count|_days|_hours|_minutes|_seconds|_duration|_amount|_price|_balance|_rate|_score|_percent|_percentage|_ratio|_quantity|_limit)$/.test(n) && !NUMERIC.has(dtype))
-    return `"${name}" reads like a number, so its type must be integer or float`;
-  if (/(_timestamp|_datetime|_at|_date)$/.test(n) && !TEMPORAL.has(dtype)) return `"${name}" reads like a date, so its type must be date or datetime`;
-  return null;
-}
 
 const scalar = (text: string, dtype: string): string | number | boolean => {
   const t = text.trim();
@@ -102,6 +90,8 @@ export default function VariableModal({ mode, access, variable, columnNames, tra
   const full = access === 'full';
   const locked = access === 'locked';
   const initial = variable ?? ({ name: '' } as SchemaVariable);
+  const initialName = String(initial.name ?? '');
+  const initialDtype = String(initial.dtype ?? '').toLowerCase();
   const initialGen = String(initial.gen ?? (full ? 'weighted_choice' : ''));
   const generator = GENERATORS.find(g => g.value === initialGen);
 
@@ -123,6 +113,12 @@ export default function VariableModal({ mode, access, variable, columnNames, tra
   const current = GENERATORS.find(g => g.value === gen);
   const guided = SIMPLE.has(gen);
   const others = useMemo(() => columnNames.filter(c => c.toLowerCase() !== name.trim().toLowerCase()), [columnNames, name]);
+  // The columns this name is compared with: every other column (not the variable itself, which keeps its place when only re-saved).
+  const rivals = useMemo(() => columnNames.filter(c => !(mode === 'edit' && c === initialName)), [columnNames, mode, initialName]);
+  const nameChanged = name.trim() !== initialName;
+  const typeOptions = useMemo(() => (full ? [...new Set([dtype, ...DTYPES])] : dtypesFor(gen, dtype)), [full, gen, dtype]);
+  // Shown while typing; empty when nothing was changed (a proposed name is not re-checked against itself).
+  const liveNameProblem = !locked && nameChanged && name.trim() !== '' ? nameProblem(name, rivals) : null;
 
   useEffect(() => {
     firstField.current?.focus();
@@ -199,9 +195,9 @@ export default function VariableModal({ mode, access, variable, columnNames, tra
       }
       if (full) {
         const clean = name.trim();
-        if (!NAME.test(clean)) throw new Error('Name must start with a letter or underscore and use only letters, digits and underscores');
-        if (columnNames.some(c => c.toLowerCase() === clean.toLowerCase() && !(mode === 'edit' && c === String(initial.name)))) throw new Error(`"${clean}" already exists in the schema`);
-        const problem = nameProblem(clean, dtype);
+        const taken = nameProblem(clean, rivals);
+        if (taken) throw new Error(taken);
+        const problem = nameTypeProblem(clean, dtype);
         if (problem) throw new Error(problem);
         if (gen === 'formula' && !formula.trim()) throw new Error('A calculated column needs a formula');
         const params = gen === 'formula' ? {} : buildParams();
@@ -215,6 +211,20 @@ export default function VariableModal({ mode, access, variable, columnNames, tra
       }
       // limited: only what changed
       const changes: Record<string, unknown> = {};
+      const clean = name.trim();
+      if (clean !== initialName) {
+        const taken = nameProblem(clean, rivals);
+        if (taken) throw new Error(taken);
+        changes.name = clean;
+      }
+      if (dtype.toLowerCase() !== initialDtype) {
+        if (!typeOptions.includes(dtype)) throw new Error(`"${gen}" cannot produce ${dtype}; choose ${dtypesFor(gen).join(' or ')}`);
+        changes.dtype = dtype;
+      }
+      if (changes.name !== undefined || changes.dtype !== undefined) {
+        const problem = nameTypeProblem(clean, dtype);
+        if (problem) throw new Error(problem);
+      }
       if (description.trim() !== String(initial.description ?? '').trim()) changes.description = description.trim();
       if (nullable !== Boolean(initial.nullable)) changes.nullable = nullable;
       if (guided || gen) {
@@ -261,21 +271,26 @@ export default function VariableModal({ mode, access, variable, columnNames, tra
           )}
           {access === 'limited' && (
             <p className="p-2 rounded-xs bg-[#F1F0EC] border border-[#D3D2CE] text-[#4A4A48]">
-              Name, type and generator are fixed for a proposed variable. You can change its description, whether it may be empty and its values.
+              You can rename this variable, change its type, description, whether it may be empty and its values. How its values are produced
+              stays as proposed, so the types offered are the ones that fit it. Two columns cannot share a name, even when only capitalisation,
+              spaces or underscores differ. Columns that use this one follow a new name when you approve the schema.
             </p>
           )}
 
           <div className="grid grid-cols-2 gap-3">
             <div className="col-span-2 sm:col-span-1">
               <label className={LABEL} htmlFor="var-name">Name</label>
-              <input id="var-name" ref={el => { firstField.current = el; }} value={name} onChange={e => setName(e.target.value)} disabled={!full}
-                     placeholder="e.g. channel" className={`${FIELD} font-mono`} autoComplete="off" spellCheck={false} />
+              <input id="var-name" ref={el => { firstField.current = el; }} value={name} onChange={e => { setName(e.target.value); setError(''); }} disabled={locked}
+                     placeholder="e.g. channel" className={`${FIELD} font-mono ${liveNameProblem ? 'border-[#9C1936]' : ''}`} autoComplete="off" spellCheck={false}
+                     aria-invalid={liveNameProblem ? true : undefined} aria-describedby={liveNameProblem ? 'var-name-problem' : undefined} />
+              {liveNameProblem && <p id="var-name-problem" role="status" className="mt-1 text-[11px] text-[#9C1936]">{liveNameProblem}</p>}
             </div>
             <div className="col-span-2 sm:col-span-1">
               <label className={LABEL} htmlFor="var-type">Data type</label>
-              <select id="var-type" value={dtype} onChange={e => setDtype(e.target.value)} disabled={!full} className={FIELD}>
-                {[...new Set([dtype, ...DTYPES])].map(t => <option key={t} value={t}>{t}</option>)}
+              <select id="var-type" value={dtype} onChange={e => { setDtype(e.target.value); setError(''); }} disabled={locked} className={FIELD}>
+                {typeOptions.map(t => <option key={t} value={t}>{t}</option>)}
               </select>
+              {!full && !locked && typeOptions.length === 1 && <p className="mt-1 text-[11px] text-[#6B6A66]">Its values are always {typeOptions[0]}, so the type cannot change.</p>}
             </div>
           </div>
 
@@ -388,7 +403,7 @@ export default function VariableModal({ mode, access, variable, columnNames, tra
           <button type="button" onClick={onClose} className="wb-ghost h-9 px-4 text-[13px] focus-techm">
             Cancel
           </button>
-          <button type="submit" className="wb-btn h-9 px-4 text-[13px] focus-techm">
+          <button type="submit" disabled={Boolean(liveNameProblem)} className="wb-btn h-9 px-4 text-[13px] focus-techm disabled:opacity-50 disabled:cursor-not-allowed">
             {mode === 'add' ? 'Add variable' : 'Save changes'}
           </button>
         </div>
